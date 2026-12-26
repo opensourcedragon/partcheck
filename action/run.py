@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -98,8 +99,10 @@ def main() -> int:
     except ValueError:
         print(f"::error::partcheck: stopped with code {done.returncode} and gave no results")
         return 3
-    saved = Path(os.environ["RUNNER_TEMP"]) / "partcheck.json"
-    saved.write_text(done.stdout, encoding="utf-8")
+    # A new name each time, as one job may use the action more than once.
+    file, saved = tempfile.mkstemp(".json", "partcheck-", os.environ["RUNNER_TEMP"])
+    with open(file, "w", encoding="utf-8") as results:
+        results.write(done.stdout)
     text = summary(data)
     # Text from a check file must not be able to give GitHub a command.
     pause = uuid.uuid4().hex

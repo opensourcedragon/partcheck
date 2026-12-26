@@ -45,6 +45,7 @@ def run(tmp_path):
         env = {
             **os.environ,
             "PYTHONPATH": str(tmp_path / "lib"),
+            "PYTHONDONTWRITEBYTECODE": "1",  # or a second run within a second could use the first's program
             "SPECS": specs,
             "INCONCLUSIVE": inconclusive,
             "RUNNER_TEMP": str(tmp_path),
@@ -72,6 +73,17 @@ def test_a_pass(run, tmp_path):
     assert "a \\| b" in summary and "qualified engineer" in summary
     outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
     assert outputs["verdict"] == "pass" and json.loads(Path(outputs["json"]).read_text())["verdict"] == "pass"
+
+
+def test_using_it_twice_keeps_both_results(run, tmp_path):
+    """The first file once held the second's results, so a fail could be read as a pass."""
+    for verdict, code in (("fail", 1), ("pass", 0)):
+        run([result(verdict)], code=code)
+        outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+        (tmp_path / verdict).write_text(outputs["json"])
+    for verdict in ("fail", "pass"):
+        saved = Path((tmp_path / verdict).read_text())
+        assert json.loads(saved.read_text(encoding="utf-8"))["verdict"] == verdict
 
 
 @pytest.mark.parametrize(("verdict", "code"), [("fail", 1), ("inconclusive", 2), ("error", 3)])
