@@ -67,6 +67,7 @@ The answer must be a fail, inconclusive or a clear error, never a pass.
 |---|---|
 | Empty and cut-off STEP files, and files that are not STEP | error |
 | 1 594 variants of four STEP files, each cut short or with one line missing | error, or the right part if nothing was lost |
+| 2 396 variants of eight STEP files, seven of them from NIST (see below), each with one line missing | the same |
 | Several solids, loose surfaces, surfaces only, five sides of a box, a solid that crosses itself | error, sometimes only from Gmsh |
 | Parts from 0.0001 mm to 10 km across | read correctly |
 | Selectors that match nothing, or a point off every face | error that lists the faces |
@@ -93,7 +94,7 @@ The answer must be a fail, inconclusive or a clear error, never a pass.
 
 Each of these let a weak part pass, or could have. Each has a test now.
 
-1. **A damaged STEP file with two solids** was read as the one that was left.
+1. **A damaged STEP file with two solids** was read as the one that was left. One in inches that had lost the line with its unit was read 25.4 times too small.
 2. **A load spread over several faces, one of them held.** The support took its share, and the report did not say so.
 3. **A displacement limit on a part stressed beyond yield** passed with a warning. The part would move further than calculated.
 4. **A point in metres instead of millimetres** chose whichever face was nearest, with a warning.
@@ -109,6 +110,11 @@ Other faults: a missing line in a STEP file could crash the whole program, and a
 - **Stress at the edge of a clamp**, which in theory has no limit. The report warns you, but the check can still pass.
 - **Wide, thin, curved parts** can keep Gmsh busy until the time limit, if the first elements are larger than the part is thick, or need more than the node limit. That gives an error or inconclusive, not a wrong answer. A lower `timeout` shows it sooner.
 - **Settling is evidence, not proof.** See [method.md](method.md).
-- **Shapes from other CAD programs.** Every part tested was made with build123d or CadQuery, which share a CAD kernel with partcheck.
+- **Detailed parts from other CAD programs.** Every part with a verdict above was made with build123d or CadQuery, which share a
+  CAD kernel with partcheck. Of the 33 [STEP files that NIST publishes](https://www.nist.gov/document/nist-pmi-step-files),
+  written by different CAD programs, partcheck reads 21 and refuses 12, which hold loose surfaces beside the solid. The 21 show ten
+  machined parts, with 6 to 487 faces. **With the default settings, only the simplest of the ten got a first mesh that could be used**, and its
+  check was inconclusive. For three the first mesh was over the node limit, and for the other six Gmsh failed, gave distorted
+  elements or took over five minutes. All of these are errors or inconclusive, never a pass.
 - **Real parts under real loads.** Nothing here was compared with a measurement.
 - Everything under "Limitations" in the README, such as buckling and fatigue.

@@ -324,6 +324,8 @@ found and closed, and what is not covered.
 - **Linear and static.** No plasticity, large movements, impact or creep.
 - **Not checked at all:** buckling, fatigue, temperature, residual stress, and the part's
   own weight.
+- **Fairly simple shapes.** Parts with many small features often cannot be meshed yet, or need more than the
+  node limit. You get an error or inconclusive, never a pass. [docs/validation.md](https://github.com/opensourcedragon/partcheck/blob/main/docs/validation.md) says what was tried.
 - **Ductile metals.** Strength is peak von Mises stress against yield. That does not suit
   brittle, layered or 3D-printed materials.
 - **Fixed faces are perfectly rigid.** Stress near them is an estimate.

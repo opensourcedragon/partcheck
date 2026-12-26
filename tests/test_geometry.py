@@ -161,6 +161,65 @@ def test_a_missing_line_is_an_error_not_a_crash(tmp_path, kind):
     assert done.returncode == 1 and "GeometryError" in done.stderr
 
 
+def as_a_cad_program_writes_it(tmp_path) -> str:
+    """A box of 10 inches, with the kind of notes that commercial programs add and the kernel dislikes.
+
+    Copied from the test parts that NIST publishes: https://www.nist.gov/document/nist-pmi-step-files
+    """
+    text = save(box(10, 10, 10), tmp_path).read_text()
+    text, count = re.subn(
+        r"#(\d+) = \( LENGTH_UNIT\(\) NAMED_UNIT\(\*\) SI_UNIT\(.MILLI.,.METRE.\) \);",
+        r"""#\1 = (
+CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );
+#9001 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);
+#9002 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );""",
+        text,
+    )
+    assert count == 1
+    context = re.search(r"#(\d+) = \( GEOMETRIC_REPRESENTATION_CONTEXT\(3\)", text)[1]
+    shape = re.search(r"#(\d+) = PRODUCT_DEFINITION_SHAPE", text)[1]
+    product = re.search(r"#(\d+) = PRODUCT_DEFINITION\(", text)[1]
+    notes = f"""#9010 = GENERAL_PROPERTY('','note',$);
+#9011 = GENERAL_PROPERTY_ASSOCIATION('',$,#9010,#{product});
+#9020 = PROPERTY_DEFINITION('geometric validation property','volume',#{shape});
+#9021 = PROPERTY_DEFINITION_REPRESENTATION(#9020,#9022);
+#9022 = REPRESENTATION('volume',(#9023),#{context});
+#9023 = MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#9024);
+#9024 = DERIVED_UNIT((#9025));
+#9025 = DERIVED_UNIT_ELEMENT(#9002,3.);
+"""
+    head, end, tail = text.rpartition("ENDSEC;")
+    return head + notes + end + tail
+
+
+def test_faults_in_the_notes_do_not_matter(tmp_path):
+    """Commercial CAD programs write many. The shape does not depend on them."""
+    path = tmp_path / "cad.step"
+    path.write_text(as_a_cad_program_writes_it(tmp_path))
+    assert load_step(path).upper == pytest.approx((254, 254, 254))
+
+
+@pytest.mark.parametrize("line", ["#9022", "#9023", "#9024", "#9010"])
+def test_a_missing_note_does_not_crash(tmp_path, line):
+    """build123d's own import reads these too, and #9023 then ends the whole process."""
+    path = tmp_path / "cad.step"
+    path.write_text(re.sub(rf"(?m)^{line} = .*\n", "", as_a_cad_program_writes_it(tmp_path)))
+    code = (
+        f"from partcheck.geometry import load_step; assert 253.9 < load_step({str(path)!r}).upper[0] < 254.1"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("line", ["#9001", "#9002"])
+def test_a_unit_that_cannot_be_read_is_an_error(tmp_path, line):
+    """The kernel would take the inches for millimetres, or crash."""
+    path = tmp_path / "cad.step"
+    path.write_text(re.sub(rf"(?m)^{line} = .*\n", "", as_a_cad_program_writes_it(tmp_path)))
+    with pytest.raises(GeometryError, match=r"cad\.step is damaged"):
+        load_step(path)
+
+
 def test_a_file_cut_short_never_gives_a_part(tmp_path):
     text = save(box(10, 10, 10), tmp_path).read_text()
     path = tmp_path / "cut.step"

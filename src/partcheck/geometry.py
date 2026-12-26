@@ -5,12 +5,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import build123d as bd
 from nanocct.IFSelect import IFSelect_ReturnStatus
+from nanocct.STEPCAFControl import STEPCAFControl_Reader
 from nanocct.STEPConstruct import STEPConstruct_ExternRefs
 from nanocct.STEPControl import STEPControl_Reader
+from nanocct.TCollection import TCollection_ExtendedString
+from nanocct.TDocStd import TDocStd_Document
+from nanocct.XCAFDoc import XCAFDoc_DocumentTool
 
 from .errors import GeometryError, SelectionError
 from .spec import FaceSelector, Side
@@ -30,11 +34,26 @@ _RADIUS_TOL = 1e-4
 # A side of the bounding box is never thicker than this share of the part, or the
 # top of a very thin sheet would include its bottom.
 _SIDE_TOL = 1e-2
-# Parts of a STEP file that describe how it looks, or notes on it. CAD programs
-# often write these badly, and the shape does not depend on them.
-_NOT_SHAPE = ("StepVisual_", "StepDimTol_", "StepAP", "StepKinematics_", "StepFEA_", "StepElement_")
 _NO_VOLUME = 1e-10  # relative to the area times the diagonal
 _SOLID_KINDS = ("StepShape_ManifoldSolidBrep", "StepShape_BrepWithVoids", "StepShape_FacetedBrep")
+# Where the shape in a STEP file starts. The rest of it is what these refer to. A file also has
+# colours, tolerances and notes, which CAD programs often write badly and which change no shape.
+_SHAPE_KINDS = (
+    *_SOLID_KINDS,
+    "StepShape_ShapeRepresentation",
+    "StepShape_AdvancedBrepShapeRepresentation",
+    "StepShape_FacetedBrepShapeRepresentation",
+    "StepShape_ManifoldSurfaceShapeRepresentation",
+    "StepShape_ShapeDefinitionRepresentation",
+    "StepShape_ContextDependentShapeRepresentation",
+    "StepRepr_ShapeRepresentationRelationship",
+    "StepRepr_ShapeRepresentationRelationshipWithTransformation",
+    "StepRepr_RepresentationRelationshipWithTransformation",
+    "StepRepr_NextAssemblyUsageOccurrence",
+)
+# Faults that change no shape even there: a missing name, and units whose dimensions are "*". The
+# size of a unit is in another field.
+_HARMLESS_FAULTS = ("not a quoted String", "(dimensions) not an Entity")
 # suggest_selectors rounds points to 0.001 mm, which moves them by less than this.
 _ROUNDING_MM = 1e-3
 
@@ -62,7 +81,7 @@ def load_step(path: str | PathLike[str]) -> Part:
         raise GeometryError(f"STEP file not found: {path}")
     _refuse_damage(path)
     try:
-        shape = bd.import_step(path)
+        shape = _read_shape(path)
     except Exception as error:  # the kernel raises many unrelated types
         raise GeometryError(f"cannot read {path.name} as STEP: {error}") from error
 
@@ -90,8 +109,33 @@ def load_step(path: str | PathLike[str]) -> Part:
     )
 
 
+def _read_shape(path: Path) -> bd.Shape:
+    """What the file holds, without its colours, names and notes.
+
+    build123d's import_step reads those as well, and a fault in one of them can
+    crash the whole process.
+    """
+    document = TDocStd_Document(TCollection_ExtendedString("XCAF"))
+    reader = STEPCAFControl_Reader()
+    for read_also in (
+        reader.SetColorMode,
+        reader.SetGDTMode,
+        reader.SetLayerMode,
+        reader.SetMatMode,
+        reader.SetMetaMode,
+        reader.SetNameMode,
+        reader.SetPropsMode,
+        reader.SetViewMode,
+    ):
+        read_also(False)
+    reader.ReadFile(str(path))
+    reader.Transfer(document)
+    shape = XCAFDoc_DocumentTool.ShapeTool_s(document.Main()).GetOneShape()
+    return bd.Compound() if shape is None or shape.IsNull() else bd.Shape.cast(shape)
+
+
 def _refuse_damage(path: Path) -> None:
-    """Raise an error if part of the file is missing or cannot be understood.
+    """Raise an error if part of the shape is missing or cannot be understood.
 
     The CAD kernel carries on without whatever it could not read. That can lose
     a solid without a word, or crash the whole process, so look before asking it
@@ -100,20 +144,38 @@ def _refuse_damage(path: Path) -> None:
     reader = STEPControl_Reader()
     if reader.ReadFile(str(path)) != IFSelect_ReturnStatus.IFSelect_RetDone:
         raise GeometryError(f"cannot read {path.name} as STEP: it is damaged, cut short or not a STEP file")
-    model = reader.WS().Model()
-    solids = 0
-    for number in range(1, model.NbEntities() + 1):
-        kind = model.Value(number).DynamicType().Name()
-        if model.IsErrorEntity(number) and not kind.startswith(_NOT_SHAPE):
+    model, graph = reader.WS().Model(), reader.WS().Graph()
+
+    def kind(number: int) -> str:
+        return str(model.Value(number).DynamicType().Name())
+
+    starts = [number for number in range(1, model.NbEntities() + 1) if kind(number) in _SHAPE_KINDS]
+    seen, to_do = set(starts), list(starts)
+    while to_do:
+        number = to_do.pop()
+        if model.IsErrorEntity(number) and not _is_harmless(model.Check(number, True)):
             raise GeometryError(
-                f"{path.name} is damaged: its {kind.split('_', 1)[-1]} refers to something that is "
+                f"{path.name} is damaged: its {kind(number).split('_', 1)[-1]} refers to something that is "
                 "missing or wrong. Export the part again"
             )
-        solids += kind in _SOLID_KINDS
+        used = graph.Shareds(model.Value(number))
+        while used.More():
+            other = model.Number(used.Value())
+            if other not in seen:
+                seen.add(other)
+                to_do.append(other)
+            used.Next()
+
+    solids = sum(kind(number) in _SOLID_KINDS for number in starts)
     if solids > 1:
         raise GeometryError(
             f"{path.name} must contain exactly one solid, found {solids} solids; assemblies are not supported"
         )
+
+
+def _is_harmless(check: Any) -> bool:
+    faults = [str(check.CFail(i, True)) for i in range(1, check.NbFails() + 1)]
+    return bool(faults) and all(fault.endswith(_HARMLESS_FAULTS) for fault in faults)
 
 
 def refuse_external_files(path: str | PathLike[str]) -> None:
